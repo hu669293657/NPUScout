@@ -1,0 +1,21 @@
+# NPUScout · 一句话安装
+
+当用户明确要求安装这个 ZIP 时，在当前客户端执行以下流程。只操作当前用户、本机和当前客户端。不要下载别的同名包。
+
+1. 检查 ZIP 路径安全，解压到新目录。以包含本文件及 install.js 的目录为工作目录。保留原 ZIP、解压目录和所有备份，不要执行批量删除或清理临时目录。
+2. 从下表选一条命令。不要执行 npm install。安装器自行查找 Python，Windows 上如客户端内置 Node 22，会先找系统已装的 Node 24+。不要仅根据终端的 python 或 node 命令判断缺依赖。需要时通过 INSIGHT_PYTHON 和 NPUSCOUT_NODE 指定本机已有的可执行文件。
+3. 只读安装结果 JSON。不要打印客户端完整配置、环境变量或密钥。不要运行安装包中的开发测试、生产采集或系统调优。无需调用其他模型或再启动一个 Agent。
+
+| 当前客户端 | 命令 |
+|---|---|
+| Codex | `node install.js --codex --verify` |
+| Windows Trae CN，已有用户 MCP 配置 | `node install.js --trae --verify` |
+| WorkBuddy，使用标准用户配置 | `node install.js --workbuddy --verify` |
+| 已确认配置路径的标准 mcpServers JSON 客户端 | `node install.js --json-config "绝对路径" --verify` |
+| 无法识别 | `node install.js --verify`，再按 docs/clients.md 接入 |
+
+若演示受输入白名单限制，保留限制，去掉 --verify 完成接入并报告演示受限。已有 insight 是独立旧服务，保留它，只添加 npuscout。不要覆盖不同的同名 npuscout。没有文件写权限时提供 config_dir 中的手动合并步骤，不能凭猜测改写其他目录或内部数据库。
+
+验证结果分开报告。local_mcp=true 表示程序已自行启动并调用工具。client=written 或 unchanged 表示已写入或复用配置。demo 仅是合成样本报告。刷新工具列表，如果当前客户端能看到 npuscout 服务，实际调用其 insight_skills，核对 7 项。不要误用旧 insight 服务。未发现工具时说明需要重开会话或在客户端启用，不能宣称已连接。不要强制重启。向用户给出 install_dir、备份位置、验证情况和必要下一步。
+
+务必按安装结果 next 提示完成检查。client_verified=false 表示安装器未验证宿主会话。WorkBuddy 若显示“暂无 MCP 服务器”，但编辑器已经有 npuscout，只需在客户端中重新保存配置，不要再次添加。首次信任需由用户确认。如自定义模型报 404，须先切换到可用模型，该故障发生在安装器执行之前。

@@ -1,0 +1,16 @@
+integration/local/
+node_modules/
+__pycache__/
+*.pyc
+*.db-journal
+.env
+*.db
+*.db-*
+*.zip
+.venv/
+.pytest_cache/
+cases/
+reports/
+*.log
+!examples/plog/device-3.log
+.DS_Store

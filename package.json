@@ -1,0 +1,22 @@
+{
+  "name": "npuscout",
+  "version": "1.1.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "npuscout": "./bin/npuscout.js",
+    "insight": "./bin/insight.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "doctor": "node bin/insight.js doctor",
+    "config": "node bin/insight.js config",
+    "demo": "node scripts/demo.js",
+    "setup": "node install.js"
+  },
+  "description": "芯探 NPUScout · 昇腾故障诊断与性能分析"
+}
