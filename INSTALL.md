@@ -12,6 +12,7 @@
 |---|---|
 | 安装、自检、生成接入配置 | `node install.js` |
 | 同时生成演示报告 | `node install.js --verify` |
+| DSH 桌面版 | `node install.js --dsh desktop --verify` |
 | 同时接入当前用户的 Codex | `node install.js --codex` |
 | Windows Trae CN，已有用户 MCP 配置 | `node install.js --trae --verify` |
 | WorkBuddy 用户级接入 | `node install.js --workbuddy --verify` |

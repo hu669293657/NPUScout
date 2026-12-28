@@ -5,7 +5,7 @@ cd /d "%~dp0"
 where node >nul 2>&1 || goto missing
 :menu
 echo.
-echo    芯探 NPUScout  1.1.1
+echo    芯探 NPUScout  1.1.2
 echo    1  安装并检查环境
 echo    2  安装并打开演示报告
 echo    3  安装并接入 Codex

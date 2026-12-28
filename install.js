@@ -1,3 +1,4 @@
+import {profileFor,addDshPatch} from './core/dsh-install.js'
 // Local, non-interactive installer. Never registers a client unless explicitly selected.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -71,7 +72,10 @@ function register(file,format,cfg,configDir){
   const old=exists?read(file):''
   const clean=old.replace(/^\uFEFF/,'')
   let next
-  if(format==='codex'){
+  if(format==='dsh'){
+    next=addDshPatch(file,clean,read(path.join(configDir,'dsh.patch.yml')))
+    if(next===null)return 'unchanged'
+  }else if(format==='codex'){
     const toml=s=>JSON.parse(run(cfg.env.INSIGHT_PYTHON,['-I','-B','-X','utf8','-c',
       'import sys,json,tomllib; print(json.dumps(tomllib.loads(sys.stdin.read()).get("mcp_servers",{})))'],{input:s}))
     const servers=toml(clean)
@@ -106,7 +110,7 @@ function register(file,format,cfg,configDir){
 }
 try{
   ensure(Number(process.versions.node.split('.')[0])>=24,'需要 Node.js 24+')
-  ensure(!args.length||(args.length===1&&['--codex','--trae','--workbuddy'].includes(args[0]))||(args.length===2&&args[0]==='--json-config'),'用法 node install.js [--codex | --trae | --workbuddy | --json-config ABS_PATH] [--verify]')
+  ensure(!args.length||(args.length===1&&['--codex','--trae','--workbuddy'].includes(args[0]))||(args.length===2&&['--json-config','--dsh'].includes(args[0])),'用法 node install.js [--codex | --trae | --workbuddy | --dsh PROFILE | --json-config ABS_PATH] [--verify]')
   const dest=result.install_dir=deploy()
   const cli=op=>JSON.parse(run(process.execPath,[path.join(dest,'bin','npuscout.js'),op]))
   result.check=cli('doctor')
@@ -124,6 +128,7 @@ try{
     ensure(demo.evidence[0].id==='E001'&&Object.values(demo.report_files).every(f=>read(f).includes('E001')),'演示报告校验失败')
     result.demo=demo.report_files
   }
+  if(args[0]==='--dsh')result.client=register(profileFor(args[1]),'dsh',cfg,dir)
   if(args[0]==='--trae'){
     const file=path.join(process.env.APPDATA||'','Trae CN','User','mcp.json')
     ensure(path.isAbsolute(file)&&fs.existsSync(file),'未识别 Trae CN 配置，请通过 MCP 设置添加或指定 --json-config')
@@ -141,6 +146,7 @@ try{
   if(args[0]==='--workbuddy'){
     result.next='在 WorkBuddy 打开专家·技能·连接器 → 连接器 → 自定义连接器。若列表为空，点添加 MCP，确认编辑器已有 npuscout，在 JSON 末尾加一个空格，保存并返回列表。首次连接需用户本人核对服务后点击信任。'+result.next
   }
+  if(args[0]==='--dsh')result.next='重载所选 DSH profile 后核对 mcp__npuscout__insight_skills。不要用旧插件的 insight_skills 代替。'
   if(result.client==='pending')result.next='尚未注册客户端。请使用 --codex、--trae、--workbuddy 或手动合并生成的配置。'+result.next
   console.log(JSON.stringify(result,null,2))
 }catch(e){

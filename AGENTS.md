@@ -8,6 +8,8 @@
 
 | 当前客户端 | 命令 |
 |---|---|
+| DSH 桌面版（DeepSeek Harness） | `node install.js --dsh desktop --verify` |
+| DSH 命令行或 Web | 仅对实际使用的 profile 运行 `node install.js --dsh headless --verify` 或 `node install.js --dsh web --verify` |
 | Codex | `node install.js --codex --verify` |
 | Windows Trae CN，已有用户 MCP 配置 | `node install.js --trae --verify` |
 | WorkBuddy，使用标准用户配置 | `node install.js --workbuddy --verify` |
@@ -19,3 +21,5 @@
 验证结果分开报告。local_mcp=true 表示程序已自行启动并调用工具。client=written 或 unchanged 表示已写入或复用配置。demo 仅是合成样本报告。刷新工具列表，如果当前客户端能看到 npuscout 服务，实际调用其 insight_skills，核对 7 项。不要误用旧 insight 服务。未发现工具时说明需要重开会话或在客户端启用，不能宣称已连接。不要强制重启。向用户给出 install_dir、备份位置、验证情况和必要下一步。
 
 务必按安装结果 next 提示完成检查。client_verified=false 表示安装器未验证宿主会话。WorkBuddy 若显示“暂无 MCP 服务器”，但编辑器已经有 npuscout，只需在客户端中重新保存配置，不要再次添加。首次信任需由用户确认。如自定义模型报 404，须先切换到可用模型，该故障发生在安装器执行之前。
+
+DSH 请使用内置 MCP 客户端。本包不需要 dsh plugin add。不要卸载旧智析插件、修改模型或其他 profile，避免同时使用启动参数 --patch 和持久化配置。仅将 mcp__npuscout__insight_skills 的真实返回作为新服务已连接的证据。特殊 profile 不支持自动合并时，按 docs/clients.md 临时加载。
