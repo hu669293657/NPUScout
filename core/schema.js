@@ -157,6 +157,7 @@ export function normalizeSubagentResult(raw, { task, childId, durationMs, rawTex
     excluded_causes: clampList(base.excluded_causes),
     missing_data: toArray(base.missing_data)
       .map((m) => ({
+        priority: m?.priority,
         name: truncate(toStr(m?.name), 120),
         reason: truncate(toStr(m?.reason), 400),
         hypothesis: truncate(toStr(m?.hypothesis), 300),

@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
 import path from 'node:path'
-import { tools, serve, invoke } from '../core/protocol.js'
+import { tools, serve, invoke, validateCaseNotes } from '../core/protocol.js'
+import { buildCase, writeCase } from '../core/case.js'
+import { location } from '../core/local.js'
+import { redactDeep } from '../core/util.js'
+import { randomUUID } from 'node:crypto'
 import { execute } from '../core/engine.js'
 import { root, home, python, check } from '../core/local.js'
 import { redact } from '../core/util.js'
@@ -48,7 +52,22 @@ try {
   if (cmd === 'mcp') await serve()
   else {
     let result
-    if (cmd === 'config') result = config()
+    if (cmd === 'case') {
+      const dest = location(param, 'knowledge', randomUUID())
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(path.join(home,'insight.db'),{readOnly:true})
+      let row
+      try { row = db.prepare('SELECT body FROM cases WHERE id=?').get(param) }
+      finally { db.close() }
+      check(row,'案例不存在')
+      const c = JSON.parse(row.body)
+      const file = process.argv[4]
+      const notes = file ? redactDeep(JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))) : c.caseNotes || {}
+      validateCaseNotes(notes)
+      const model = buildCase(c,notes)
+      result = {case_id:param,maturity:model.maturity,quality_gaps:model.quality_gaps,case_files:writeCase(dest,model)}
+    }
+    else if (cmd === 'config') result = config()
     else if (cmd === 'doctor') {
       result = await execute('doctor')
       if (!result.ok) process.exitCode = 1
@@ -65,7 +84,10 @@ try {
           'skills',
           'analyze',
           'status',
+          'case CASE-ID [notes.json]',
           'plan',
+          'claim',
+          'heartbeat',
           'submit',
           'review',
         ],

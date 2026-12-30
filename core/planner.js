@@ -78,6 +78,7 @@ export function normalizeRoute(raw, { knownSkills = new Set(), enabledSkills = n
     if (!reason) notes.push(`Skill “${name}” 缺少选择理由`)
     route.selected_skills.push({
       name,
+      ref: s.ref ?? name,
       fit,
       reason: reason || '(模型未给出理由)',
       reasonProvided: !!reason,
@@ -179,13 +180,15 @@ export function buildTasks({
   round,
   caseInputs = [],
   rerunTaskIds = [],
+  freshRefs = [],
 }) {
   const existing = plan.tasks ?? []
   const created = []
   const reused = []
   const notes = []
   const rerun = new Set(rerunTaskIds)
-  let seq = existing.length
+  // Older rounds may have gaps when some planned tasks were reused.
+  let seq = existing.reduce((last, t) => Math.max(last, Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0)), 0)
   const nameToId = new Map()
   for (const t of existing) if (t.skill) nameToId.set(`${t.skill}@${t.round}`, t.id)
 
@@ -200,6 +203,7 @@ export function buildTasks({
   // 通用分析任务（没有合适 Skill 时）
   const specs = selected.map((s) => ({
     skill: s.name,
+    ref: s.ref ?? s.name,
     objective: s.objective,
     inputPaths: s.input_paths,
     dependsOn: s.depends_on,
@@ -212,7 +216,7 @@ export function buildTasks({
     specs.push({
       skill: null,
       objective: route.intent || '基于现有数据开展通用分析',
-      inputPaths: [],
+      inputPaths: route.genericInputs ?? [],
       dependsOn: [],
       hypotheses: route.hypotheses.map((h) => h.text),
       agentName: '通用分析 Agent',
@@ -223,16 +227,16 @@ export function buildTasks({
 
   const thisRound = []
   for (const spec of specs) {
-    seq++
-    const id = `T${String(seq).padStart(2, '0')}`
     const entry = spec.skill ? registry.get(spec.skill) : undefined
     const inputPaths = spec.inputPaths.length ? spec.inputPaths : caseInputs.map((i) => i.path)
     const digest = inputsDigest(inputPaths, dataResult)
-    const implementation = shortHash([config.version, entry?.digest, ...spec.dependsOn], 32)
+    // Order matters for the baseline and comparison inputs.
+    const implementation = shortHash([config.version, entry?.digest, spec.inputPaths, spec.dependsOn], 32)
     const key = taskKey({ skill: spec.skill, objective: spec.objective, inputPaths })
-    const prior = existing.find(
+    const prior = !freshRefs.includes(spec.ref) && existing.find(
       (t) =>
         t.key === key &&
+        !t.focus &&
         t.implementation === implementation &&
         t.status === 'completed' &&
         !spec.dependsOn.length &&
@@ -242,14 +246,17 @@ export function buildTasks({
     if (prior) {
       reused.push({
         id: prior.id,
+        ref: spec.ref,
         skill: prior.skill,
         objective: prior.objective,
         reason: '相同目标与输入的任务已完成且输入未变化',
       })
       continue
     }
+    const id = `T${String(++seq).padStart(2, '0')}`
     const task = {
       id,
+      ref: spec.ref,
       round,
       title: spec.objective.slice(0, 80),
       agentName: spec.agentName,
@@ -285,7 +292,8 @@ export function buildTasks({
 
   // 解析依赖：可引用本轮 Skill 名、历史任务 ID，或 “skill@round”。
   const idSet = new Set(existing.map((t) => t.id))
-  const thisRoundBySkill = new Map(thisRound.filter((x) => x.task.skill).map((x) => [x.task.skill, x.task.id]))
+  const thisRoundBySkill = new Map(thisRound.filter((x) => x.task.skill).map((x) => [x.task.ref, x.task.id]))
+  for (const prior of reused) if (prior.skill) thisRoundBySkill.set(prior.ref, prior.id)
   for (const { task, dependsOn } of thisRound) {
     const resolved = []
     for (const ref of dependsOn) {
@@ -338,7 +346,7 @@ export function buildTasks({
   return { tasks: created, reused, notes }
 }
 
-/** 依赖已失败/取消/超时的任务直接取消，不浪费并发。 */
+/** 前置失败、取消、超时或等待补数时，跳过本轮受阻的任务。 */
 export function cancelBlocked(tasks) {
   const byId = new Map(tasks.map((t) => [t.id, t]))
   let changed = true
@@ -347,7 +355,11 @@ export function cancelBlocked(tasks) {
     changed = false
     for (const t of tasks) {
       if (t.status !== 'pending') continue
-      const badDep = t.dependsOn.find((d) => TERMINAL_BAD.has(byId.get(d)?.status))
+      // A waiting prerequisite cannot release its dependents in this round.
+      const badDep = t.dependsOn.find((d) => {
+        const status = byId.get(d)?.status
+        return TERMINAL_BAD.has(status) || status === 'waiting_for_data'
+      })
       if (badDep) {
         t.status = 'cancelled'
         t.error = `前置任务 ${badDep} 未成功（${byId.get(badDep)?.status}），已跳过`
@@ -415,9 +427,12 @@ export function isTerminal(task) {
   return TERMINAL_OK.has(task.status) || TERMINAL_BAD.has(task.status) || task.status === 'waiting_for_data'
 }
 
-/** 计算任务执行时间的实际重叠（用于证明真实并行）。 */
+/** 统计在途时间窗，包含超时尝试，不将重试间隔算作运行时间。 */
 export function computeOverlap(tasks) {
-  const ran = tasks
+  const ran = tasks.flatMap(t => t.history?.length ? t.history.map(h => ({
+    ...t, id: t.history.length > 1 ? t.id + '#' + h.attempt : t.id,
+    childId: h.agent_id, startedAt: h.started_at, endedAt: h.ended_at,
+  })) : [t])
     .filter((t) => t.startedAt && t.endedAt)
     .map((t) => ({
       id: t.id,
@@ -447,7 +462,7 @@ export function computeOverlap(tasks) {
       ])
       .sort((a, b) => a.t - b.t || a.d - b.d)
     let cur = 0
-    let max = 0
+    let max = ran.length ? 1 : 0
     for (const e of events) {
       cur += e.d
       max = Math.max(max, cur)

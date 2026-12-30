@@ -1,4 +1,18 @@
-# NPUScout · 一句话安装
+# NPUScout · 一句话安装与更新
+
+## Prof 专项诊断
+
+用户要求用本项目分析 Prof 时，遵循 [主控工作流](integration/insight-diagnosis/SKILL.md)。使用此工作区版本可通过 `node bin/npuscout.js` 调用。主 Agent 负责规划、复核和最终报告。先调用 insight_claim 领取任务。仅对成功领取的 Prof 专项使用宿主原生能力创建独立子 Agent，只传 claimed.job.assignment。租约由主控保管，续期用 insight_heartbeat。受委派的子 Agent 只执行本任务，不再委派或调用案例写工具。安装、更新及自检不触发专项委派。
+
+## 已安装版本的更新
+
+仅当用户要求更新、检查更新或回滚时使用本节。在有 update.js 的项目或已安装目录执行。只操作用户指定或当前客户端，并显式带上下表的客户端参数。无法确定客户端时先确认，不要默认修改其他客户端。
+
+- 用户给出官方 GitHub 地址并要求更新时，执行 `node update.js --github https://github.com/hu669293657/NPUScout --codex`，按实际客户端替换 --codex。仅检查时加 --check。不要把其他仓库地址替换成官方地址。
+- 用户要求从本地新版升级时，执行 `node install.js --upgrade --codex --verify`。回滚使用 `node update.js --rollback --codex`。不要删除旧目录或覆盖历史案例。
+- 报告 status、current_version、target_version、commit（如有）、backup 和 data_backup。仅切换成功后按下文验证当前客户端连接。若失败，保留原配置并报告错误。不要通过删除原服务绕过保护。
+
+## 首次安装
 
 当用户明确要求安装这个 ZIP 时，在当前客户端执行以下流程。只操作当前用户、本机和当前客户端。不要下载别的同名包。
 

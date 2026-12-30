@@ -411,8 +411,10 @@ def main():
             sys.exit(1)
         max_card = cand[0]
 
-    print(f"baseline(min comm): rank {min_card['rank']} comm_ratio={min_card['comm_ratio']:.4f}")
-    print(f"compare(max comm):  rank {max_card['rank']} comm_ratio={max_card['comm_ratio']:.4f}")
+    base_label = 'selected' if args.base_rank is not None else 'min comm'
+    compare_label = 'selected' if args.compare_rank is not None else 'max comm'
+    print(f"baseline({base_label}): rank {min_card['rank']} comm_ratio={min_card['comm_ratio']:.4f}")
+    print(f"compare({compare_label}): rank {max_card['rank']} comm_ratio={max_card['comm_ratio']:.4f}")
     if min_card['rank'] == max_card['rank']:
         print('ERROR: baseline and compare must be different ranks', file=sys.stderr)
         sys.exit(1)

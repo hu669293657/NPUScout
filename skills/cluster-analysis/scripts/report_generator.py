@@ -958,7 +958,7 @@ def sec_compare(compare, num='6'):
         note='分组柱对比基线卡与比对卡；悬停查看 Diff(ms) 与变化比例。')
     base_pct = f"{base.get('comm_ratio')*100:.1f}%" if base.get('comm_ratio') is not None else '?'
     comp_pct = f"{comp.get('comm_ratio')*100:.1f}%" if comp.get('comm_ratio') is not None else '?'
-    parts = [f'''<section id="compare"><h2>{num}. 双卡比对（通信占比最大 vs 最小）</h2>
+    parts = [f'''<section id="compare"><h2>{num}. 双卡比对（基线卡与比对卡）</h2>
 <div class="card p-5">
 <p>基线：rank <b>{base.get('rank')}</b>（通信占比 {base_pct}）
 &nbsp;⇄&nbsp; 比对：rank <b>{comp.get('rank')}</b>（通信占比 {comp_pct}）</p>
@@ -1322,7 +1322,7 @@ def main():
             nav_items.append(('subreports', 'prof-compare 子报告'))
         nav_items.append(('appendix', '附录'))
         title = 'NPU 集群比对报告'
-        subtitle = '通信占比最大 vs 最小卡比对 · 劣化算子 / Kernel / 通信拆解'
+        subtitle = '双卡比对 · 劣化算子 / Kernel / 通信拆解'
         mode_label = '集群比对模式'
     else:
         sections = [

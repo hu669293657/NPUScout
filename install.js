@@ -1,29 +1,23 @@
+import {base,managed,digest} from './core/setup.js'
 import {profileFor,addDshPatch} from './core/dsh-install.js'
 // Local, non-interactive installer. Never registers a client unless explicitly selected.
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 const root = path.dirname(process.argv[1])
 const version = JSON.parse(fs.readFileSync(path.join(root,'package.json'))).version
-const base = process.env.NPUSCOUT_INSTALL_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(),'.local','share'),'NPUScout','app')
 const raw = process.argv.slice(2)
+if(raw.includes('--upgrade')){
+  const {update}=await import('./core/update.js')
+  await update(raw.filter(a=>a!=='--upgrade'),root)
+  process.exit(process.exitCode??0)
+}
 const verify = raw.includes('--verify')
 const args = raw.filter(a=>a!=='--verify')
-if (process.platform==='win32' && parseInt(process.versions.node)<24) {
-  const candidates=[process.env.NPUSCOUT_NODE,...[process.env.ProgramW6432,process.env.ProgramFiles].filter(Boolean).map(d=>path.join(d,'nodejs','node.exe'))]
-  for(const exe of new Set(candidates)){
-    if(!exe || !path.isAbsolute(exe) || !fs.existsSync(exe))continue
-    const v=spawnSync(exe,['-p','process.versions.node'],{encoding:'utf8',windowsHide:true,timeout:5000})
-    if(v.status===0 && parseInt(v.stdout)>=24){
-      const r=spawnSync(exe,process.argv.slice(1),{stdio:'inherit',windowsHide:true})
-      process.exit(r.status??1)
-    }
-  }
-}
 const result = {version, client:'pending', local_mcp:false}
 const read = file => fs.readFileSync(file,'utf8')
 const parse = file => JSON.parse(read(file))
@@ -32,18 +26,6 @@ function run(file,argv,options={}){
   const proc = spawnSync(file,argv,{encoding:'utf8',timeout:60000,windowsHide:true,...options})
   ensure(proc.status===0,proc.error?.message || proc.stderr?.trim() || proc.stdout || '子进程失败')
   return proc.stdout
-}
-function managed(dir){
-  return fs.readdirSync(dir,{recursive:true,withFileTypes:true}).map(e=>{
-    const file=path.join(e.parentPath,e.name)
-    ensure(!e.isSymbolicLink(),'安装包不支持符号链接')
-    return e.isFile()?path.relative(dir,file).split(path.sep).join('/'):''
-  }).filter(f=>f&&!/^(integration\/local\/|\.git\/|node_modules\/)|(^|\/)(__pycache__|\.venv|\.pytest_cache)\/|\.pyc$|(^|\/)\.env|\.db(-.*)?$/.test(f)).sort()
-}
-function digest(dir,files){
-  const hash=createHash('sha256')
-  for(const f of files)hash.update(JSON.stringify([f,createHash('sha256').update(fs.readFileSync(path.join(dir,f))).digest('hex')]))
-  return hash.digest('hex')
 }
 function deploy(){
   const files=managed(root)
@@ -121,7 +103,8 @@ try{
   const out=run(cfg.command,cfg.args,{env:{...process.env,...cfg.env},input}).trim().split('\n').map(s=>JSON.parse(s))
   result.tools=out[1].result.tools.map(t=>t.name)
   result.skills=JSON.parse(out[2].result.content[0].text).skills.map(s=>s.name)
-  ensure(result.tools.length===7&&result.skills.length===7,'MCP 自检失败')
+  ensure(['analyze','list','skills','status','plan','claim','heartbeat','submit','review']
+    .every(op=>result.tools.includes('insight_'+op))&&result.skills.length===7,'MCP 自检失败')
   result.local_mcp=true
   if(verify){
     const demo=JSON.parse(run(process.execPath,[path.join(dest,'scripts','demo.js')],{env:{...process.env,INSIGHT_HOME:path.join(path.dirname(dest),'demo-data')}}))

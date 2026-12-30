@@ -60,6 +60,7 @@ export function normalizeReview(raw) {
     rootCauses: toArray(raw?.root_causes ?? raw?.rootCauses)
       .map((rc) => ({
         title: truncate(toStr(rc?.title), 300),
+        hypothesis_id: rc?.hypothesis_id,
         confidence: ['confirmed', 'likely', 'hypothesis'].includes(rc?.confidence)
           ? rc.confidence
           : 'hypothesis',

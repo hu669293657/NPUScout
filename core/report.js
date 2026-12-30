@@ -3,6 +3,8 @@
 //       图表只使用真实分析数据；不虚构指标、根因与优化收益。
 import { escapeHtml, formatBytes, formatDuration, nowIso, redact, toArray, toStr, truncate } from './util.js'
 import { computeOverlap } from './planner.js'
+import { reasoning } from './reasoning.js'
+import { reasoningGroups } from './reasoning-render.js'
 
 const STATUS_LABEL = {
   pending: '待执行',
@@ -29,6 +31,23 @@ const CONF_LABEL = {
   hypothesis: '待验证',
   excluded: '已排除',
   unknown: '无法判断',
+}
+
+function attempts(t) {
+  return (t.history ?? []).map(h =>
+    [`第 ${h.attempt} 次`, h.owner, h.agent_id, STATUS_LABEL[h.status] ?? h.status,
+      formatDuration(h.duration_ms)].filter(Boolean).join(' · '))
+}
+
+function executor(t) {
+  return t.execution.mode === 'subagent'
+    ? '独立子 Agent · ' + t.execution.agent_id
+    : '主控串行回退 · ' + t.execution.fallback_reason
+}
+
+function suggestions(result) {
+  return toArray(result?.recommended_next_skills).map(s =>
+    typeof s === 'string' ? s : [s.name, s.reason, s.objective].filter(Boolean).join(' · '))
 }
 
 function bullet(lines, empty = '- （无）') {
@@ -157,6 +176,7 @@ export function buildReportModel({ kase, plan, evidence, missing, conclusion, da
     evidence,
     missing: missing ?? [],
     conclusion,
+    reasoning: reasoning({ ...kase, tasks, evidence: { items: evidence } }),
     dataItems: dataResult?.items ?? [],
     timeline,
     stats: kase.stats ?? {},
@@ -188,7 +208,7 @@ export function renderMarkdown(model) {
     L.push('|---|---|---|---|')
     for (const rc of c.rootCauses)
       L.push(
-        `| ${rc.title} | ${CONF_LABEL[rc.confidence] ?? rc.confidence} | ${rc.evidenceIds.join(', ') || '-'} | ${rc.impact ?? '-'} |`,
+        `| ${rc.hypothesis_id ? rc.hypothesis_id + ' · ' : ''}${rc.title} | ${CONF_LABEL[rc.confidence] ?? rc.confidence} | ${rc.evidenceIds.join(', ') || '-'} | ${rc.impact ?? '-'} |`,
       )
     L.push('')
   }
@@ -196,6 +216,13 @@ export function renderMarkdown(model) {
     L.push('> 结论校验提示：')
     for (const issue of c.lintIssues) L.push(`> - ${issue}`)
     L.push('')
+  }
+  for (const [title, rows] of reasoningGroups(model.reasoning)) {
+    L.push('### ' + title, '')
+    for (const row of rows) {
+      const [label, ...body] = row.map(s => escapeHtml(s.replace(/\s+/g, ' ')).replace(/([*_\[\]\\])/g, '\\$1'))
+      L.push('- **' + label + '**', ...body.map(s => '  - ' + s), '')
+    }
   }
   L.push('## 三、用户环境及业务信息')
   L.push('')
@@ -270,8 +297,16 @@ export function renderMarkdown(model) {
       L.push(`### ${t.id} · ${t.agentName}`)
       L.push('')
       L.push(`- 目标：${t.objective}`)
+      if (t.ref) L.push(`- 本轮标识：${t.ref}，依赖：${t.dependsOn.join('、') || '无'}`)
+      for (const line of attempts(t)) L.push('- 执行记录：' + line)
       L.push(`- 选择理由：${t.reason ?? '-'}`)
       L.push(`- 输入：${t.inputPaths.join('；') || '-'}`)
+      if (t.execution) {
+        L.push('- 执行方式：' + executor(t))
+        L.push('- 主专家复核：' + t.execution.assessment)
+      }
+      for (const h of toArray(t.result?.hypotheses)) L.push('- 待验证假设：' + (h.text || h))
+      for (const s of suggestions(t.result)) L.push('- 建议专项：' + s)
       if (t.result?.findings?.length) {
         L.push('- 关键发现：')
         for (const f of t.result.findings) L.push(`  - ${toStr(f)}`)
@@ -441,6 +476,10 @@ function countBars(items) {
 export function renderHtml(model) {
   const { conclusion: c, evidence, tasks, missing } = model
   const esc = escapeHtml
+  const groups = reasoningGroups(model.reasoning)
+  const trace = groups.map(([title, rows]) => '<h3>' + title + '</h3>' +
+    rows.map(([label, ...body]) => '<article class="card"><strong>' + esc(label) + '</strong>' +
+      body.map(s => '<p>' + esc(s) + '</p>').join('') + '</article>').join('')).join('')
   const pendingMissing = missing.filter((m) => m.status === 'requested')
   const originCounts = Object.keys(ORIGIN_LABEL).map((k) => ({
     label: ORIGIN_LABEL[k],
@@ -462,7 +501,7 @@ export function renderHtml(model) {
     )
     .join('')
   const rootCauseRows = c.rootCauses.map((rc) => [
-    `<strong>${esc(rc.title)}</strong>`,
+    `<strong>${rc.hypothesis_id ? esc(rc.hypothesis_id) + ' · ' : ''}${esc(rc.title)}</strong>`,
     `<span class="badge badge-${esc(rc.confidence)}">${esc(CONF_LABEL[rc.confidence] ?? rc.confidence)}</span>`,
     rc.evidenceIds.map((id) => `<a href="#${esc(id)}">${esc(id)}</a>`).join(' ') || '—',
     esc(rc.impact ?? '—'),
@@ -501,6 +540,9 @@ export function renderHtml(model) {
       return `<article class="card">
   <header><h3>${esc(t.id)} · ${esc(t.agentName)}</h3><span class="badge badge-${esc(t.status)}">${esc(STATUS_LABEL[t.status] ?? t.status)}</span></header>
   <p class="muted">分析版本 <code>${esc(t.skillDigest?.slice(0, 12) ?? '—')}</code></p>
+  ${t.ref ? `<p>本轮标识 <code>${esc(t.ref)}</code> · 依赖 ${esc(t.dependsOn.join('、') || '无')}</p>` : ''}
+  ${list('执行记录', attempts(t))}
+  ${t.execution ? `<p><strong>执行方式：</strong>${esc(executor(t))}</p><p><strong>主专家复核：</strong>${esc(t.execution.assessment)}</p>` : ''}
   <p><strong>目标：</strong>${esc(t.objective)}</p>
   <p><strong>选择理由：</strong>${esc(t.reason ?? '—')}</p>
   <p><strong>输入：</strong>${esc(t.inputPaths.join('；') || '—')}</p>
@@ -516,7 +558,7 @@ export function renderHtml(model) {
     '缺失数据',
     toArray(r.missing_data).map((x) => x.name ?? x),
   )}
-  ${list('建议的下一步 Skill', r.recommended_next_skills)}
+  ${list('建议的下一步 Skill', suggestions(r))}
   ${list('建议动作', r.recommended_actions)}
   ${list('局限', r.limitations)}
   ${list('产出文件', r.output_files)}
@@ -627,13 +669,14 @@ footer{margin-top:24px;color:var(--muted);font-size:12px}
 <div class="kpi">
   <div><span class="muted">诊断轮次</span><strong>${model.rounds.length}</strong></div>
   <div><span class="muted">分析任务</span><strong>${tasks.length}</strong></div>
-  <div><span class="muted">最大并行</span><strong>${model.overlap.maxConcurrent}</strong></div>
+  <div><span class="muted">同时在途峰值</span><strong>${model.overlap.maxConcurrent}</strong></div>
   <div><span class="muted">证据</span><strong>${evidence.length}</strong></div>
   <div><span class="muted">待补充数据</span><strong>${pendingMissing.length}</strong></div>
 </div>
 
 ${section('summary', '诊断结论摘要', `<p>${esc(c.summary || '（尚未形成结论）')}</p>${facts ? '<h3>已确认事实</h3><ul>' + facts + '</ul>' : ''}${c.rootCauses.length ? htmlTable(['根因', '确认程度', '证据', '影响范围', '解决措施', '操作风险', '验证方法'], rootCauseRows, { id: 'tbl-rootcauses' }) : '<p class="muted">未形成根因结论。</p>'}${c.lintIssues?.length ? `<div class="notice"><strong>结论校验提示</strong><ul>${c.lintIssues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>` : ''}`, true)}
 
+${trace ? section('reasoning', '专家复核记录', trace, true) : ''}
 ${section('problem', '问题概述', `<p><strong>用户问题：</strong>${esc(model.problem)}</p>${model.goal ? `<p><strong>诊断目标：</strong>${esc(model.goal)}</p>` : ''}<p class="muted">建立时间 ${esc(model.createdAt)}${model.concludedAt ? ` · 结束时间 ${esc(model.concludedAt)}` : ''}</p>`, true)}
 
 ${section('data', '输入数据与完整性', model.dataItems.length ? htmlTable(['路径', '类型', '大小', '文件数', '识别到的数据集', '时间范围'], dataRows, { id: 'tbl-data' }) : '<p class="muted">未提供数据文件，仅基于用户描述分析。</p>')}
@@ -747,6 +790,7 @@ export function renderJson(model) {
     problem: model.problem,
     goal: model.goal,
     summary: model.conclusion.summary,
+    reasoning: model.reasoning,
     conclusions: {
       confirmed: model.conclusion.confirmed,
       likely: model.conclusion.likely,
@@ -776,6 +820,11 @@ export function renderJson(model) {
     skillsUsed: [...new Set(model.tasks.map((t) => t.skill).filter(Boolean))],
     subagents: model.tasks.map((t) => ({
       taskId: t.id,
+      ref: t.ref,
+      dependsOn: t.dependsOn,
+      attempts: t.attempts,
+      history: t.history,
+      execution: t.execution,
       engineVersion: t.engineVersion,
       skillDigest: t.skillDigest,
       agentName: t.agentName,

@@ -18,4 +18,5 @@ jobs:
           python-version: '3.12'
       - run: node --test "test/*.test.js"
       - run: node scripts/test-install.js
+      - run: node scripts/test-update.js
       - run: python scripts/package.py ../dist

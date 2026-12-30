@@ -34,7 +34,7 @@ try{
   const cfg=yaml.parse(patch)[0].insert[0].config
   cfg.env.INSIGHT_HOME=path.join(app,'demo-data')
   await apply(ctx,{...cfg,failOnStartupError:true,reconnect:false})
-  assert.equal(tools.size,7)
+  assert.equal(tools.size,9)
   async function call(name,args={}){
     const t=tools.get('mcp__npuscout__insight_'+name)
     const reply=await t.execute(args,{signal:AbortSignal.timeout(20000)})
@@ -45,7 +45,7 @@ try{
   const state=await call('status',{case_id:entry.id})
   assert.equal(state.evidence[0].id,'E001')
   assert.equal(state.evidence[0].source.location,'2')
-  console.log('PASS DSH profile merge, 7 tools, 7 skills, demo case and E001')
+  console.log('PASS DSH profile merge, 9 tools, 7 skills, demo case and E001')
 }finally{
   for(const fn of cleanup.reverse())await fn?.()
   fs.rmSync(tmp,{recursive:true,force:true})

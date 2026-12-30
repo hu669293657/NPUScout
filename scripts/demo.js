@@ -27,7 +27,8 @@ function step(op, data) {
   state = call(op, { case_id, revision, ...data })
 }
 step('plan', { tasks: [{ skill: 'issue-analyzer', objective: '定位超时记录', reason: '用户提供了 plog' }] })
-const t = state.ready[0],
+step('claim', { task_id: state.ready[0].task_id, owner: 'local-demo' })
+const t = state.claimed.job,
   dest = path.join(t.output_dir, 'hits.json')
 assert(state.python, '演示需要 Python 3，请设置 INSIGHT_PYTHON')
 execFileSync(
@@ -50,6 +51,7 @@ assert.equal(hits.length, 1)
 const hit = hits[0]
 assert(hit.patterns.includes('timeout'))
 step('submit', {
+  lease_id: state.claimed.lease_id,
   task_id: t.task_id,
   status: 'completed',
   findings: ['发现一条 HCCL 超时日志。'],

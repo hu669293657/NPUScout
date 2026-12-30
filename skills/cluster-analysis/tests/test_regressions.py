@@ -256,6 +256,10 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         c = json.loads((out / 'compare/compare_analysis_result.json').read_text(encoding='utf-8'))
         self.assertEqual([c['base_card']['rank'], c['compare_card']['rank']], [1, 0])
+        status = json.loads((out / 'workflow_status.json').read_text(encoding='utf-8'))
+        self.assertIn('baseline(selected): rank 1', json.dumps(status))
+        self.assertIn('compare(selected): rank 0', json.dumps(status))
+        self.assertNotIn('通信占比最大 vs 最小', (out / 'performance_report.html').read_text(encoding='utf-8'))
 
     def test_advisor_aligns_cumulative_window(self):
         c = card(self.path, 0)

@@ -120,6 +120,10 @@ export async function openStore() {
       check(row, '未找到案例，请检查 INSIGHT_HOME 或案例编号')
       return JSON.parse(row.body)
     },
+    *history(exclude) {
+      const query = db.prepare("SELECT body FROM cases WHERE id <> ? AND json_extract(body,'$.status')='concluded' ORDER BY updated DESC, id LIMIT 100")
+      for (const row of query.iterate(exclude)) yield JSON.parse(row.body)
+    },
     list() {
       return db
         .prepare(
@@ -132,13 +136,12 @@ export async function openStore() {
       c.updatedAt = new Date().toISOString()
       const body = JSON.stringify(c)
       if (!prev) db.prepare('INSERT INTO cases VALUES(?,?,?,?)').run(c.id, c.revision, body, c.updatedAt)
-      else
-        check(
-          db
-            .prepare('UPDATE cases SET revision=?,body=?,updated=? WHERE id=? AND revision=?')
-            .run(c.revision, body, c.updatedAt, c.id, prev).changes === 1,
-          '案例已被其他客户端更新，请重新调用 insight_status',
-        )
+      else {
+        const changes = db.prepare('UPDATE cases SET revision=?,body=?,updated=? WHERE id=? AND revision=?')
+          .run(c.revision, body, c.updatedAt, c.id, prev).changes
+        if (changes !== 1) throw Object.assign(Error('案例已被其他客户端更新，请重新调用 insight_status 获取最新 revision'),
+          { code: 'REVISION_CONFLICT' })
+      }
     },
     close() {
       db.close()

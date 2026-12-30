@@ -19,7 +19,7 @@ with zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as z:
         if f.suffix not in allowed and f.name not in ('.gitignore','.gitattributes') and rel.as_posix()!='examples/plog/device-3.log':
             raise ValueError(rel)
         z.write(f,'NPUScout/'+rel.as_posix())
-    for name in ('AGENTS.md','INSTALL.md','install.js','examples/plog/device-3.log'):
+    for name in ('AGENTS.md','INSTALL.md','install.js','update.js','core/update.js','examples/plog/device-3.log'):
         z.getinfo('NPUScout/'+name)
 digest = hashlib.sha256(dest.read_bytes()).hexdigest()
 dest.with_suffix('.zip.sha256').write_text(digest+'  '+dest.name+'\n',encoding='ascii')

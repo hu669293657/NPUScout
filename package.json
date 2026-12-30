@@ -1,6 +1,6 @@
 {
   "name": "npuscout",
-  "version": "1.1.2",
+  "version": "1.5.0",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -16,7 +16,10 @@
     "doctor": "node bin/insight.js doctor",
     "config": "node bin/insight.js config",
     "demo": "node scripts/demo.js",
-    "setup": "node install.js"
+    "demo:expert": "node scripts/demo-expert.js",
+    "setup": "node install.js",
+    "update": "node update.js",
+    "test:update": "node scripts/test-update.js"
   },
   "description": "芯探 NPUScout · 昇腾故障诊断与性能分析"
 }

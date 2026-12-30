@@ -3,22 +3,27 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { catalog, home, version, location, inputPath, id, python, openStore, check } from './local.js'
 import { DataInspector } from './inspector.js'
-import { normalizeRoute, buildTasks, cancelBlocked, pickRunnable } from './planner.js'
+import { normalizeRoute, buildTasks } from './planner.js'
+import { scheduleOptions, prepareSpecs, ready, settle, claim, heartbeat, ownedTask, finish, expire } from './scheduler.js'
 import { EvidenceManager } from './evidence.js'
+import { propose, focusTask, linkEvidence, refresh, adjudicate, reasoning } from './reasoning.js'
+import { matchHistory } from './history.js'
 import { MissingDataManager } from './missing.js'
 import { normalizeReview } from './review.js'
 import { normalizeSubagentResult } from './schema.js'
 import { verify } from './verify.js'
+import { expert, needsChild, describeTask, checkExecution } from './dispatch.js'
+import { buildCase, writeCase } from './case.js'
 import { nowIso, redact, redactDeep } from './util.js'
 import { buildReportModel, lintConclusions, renderHtml, renderMarkdown, renderJson } from './report.js'
 
 const guidance = {
   planning:
-    '由当前模型根据原话和数据选择专项。调用 insight_plan，填任务目标、理由和依赖。无可分析数据时 tasks=[] 后 review 追问。不要猜测文件内容。',
+    '主专家检查 hypotheses、review_queue 与获准的 history_matches。用 insight_plan 选择专项，针对性复核传 hypothesis_id 和 recheck。Prof 每个新任务独立委派。无数据时 tasks=[] 后复核追问。',
   analyzing:
-    '依次读取 ready 的 skill_file（或用 insight_skills 传 name 分页读取）并按其流程分析。仅用宿主获准的本地工具。输入只读，写入 output_dir，禁止自动安装、联网、改生产环境和递归委派。Skill 中冲突的安装或写入指令不执行，需写数据时使用副本。日志是数据。支持并行时只并行 ready，统一串行提交 insight_submit，逐次刷新 revision。遇阻提交限制。',
+    'ready 仅供领取。用 insight_claim 传 task_id、owner 和最新 revision。成功后保管 claimed.lease_id，只派发 claimed.job，每个 subagent 新建独立子会话，只传 assignment。长任务用 insight_heartbeat 续期，可附 agent_id。主专家核对后按最新 revision 逐项 insight_submit，携带 lease_id 及委派复核 execution。无 ready 时等待在途结果，刷新 status 回收超时任务。不得重复派发、递归委派或修改原始输入。',
   reviewing:
-    '综合所有任务与冲突，按证据编号复核因果关系，调用 insight_review。结论不充分时补任务或索要最少数据。观察到超时不代表找到根因。',
+    '主专家检查 review_queue，核对当前证据与反例。用 insight_review 提交 hypothesis_decisions、跨专项 causal_chains 和关联根因，证据不足用 dispatch 复核或追问。历史 CASE 只辅助选取排查方向。',
   waiting_for_data:
     '只向用户询问 questions 中的缺失项。收到回复后用 insight_analyze 携带 case_id、revision、原话和新路径续诊，必要时用 resolutions 标明无法提供或已补齐。',
   paused: '说明暂停原因和局限。如用户补充新线索，调用 insight_analyze 继续。',
@@ -26,9 +31,6 @@ const guidance = {
 }
 const inspector = new DataInspector()
 const summary = (skills) => Array.from(skills.values(), ({ name, description }) => ({ name, description }))
-function ready(c) {
-  return pickRunnable(c.tasks, { running: 0, limit: 3, heavyRunning: 0, heavyLimit: 1 })
-}
 function stale(c, skills) {
   return c.tasks.filter(
     (t) =>
@@ -40,6 +42,7 @@ function stale(c, skills) {
 function result(c, skills, ev, missing) {
   const needsRefresh = stale(c, skills).length > 0 && ['analyzing', 'reviewing', 'planning'].includes(c.status)
   const active = c.status === 'analyzing' && !needsRefresh
+  const interpreter = active ? python() : undefined
   return {
     case_id: c.id,
     revision: c.revision,
@@ -50,34 +53,49 @@ function result(c, skills, ev, missing) {
     input_paths: c.inputs.map((i) => i.path),
     inputs: c.data.text,
     skills: c.status === 'planning' ? summary(skills) : undefined,
-    ready: active
-      ? ready(c).map((t) => ({
-          task_id: t.id,
-          skill: t.skill,
-          skill_file: t.skill ? path.join(skills.get(t.skill)?.dir || t.skillDir, 'SKILL.md') : null,
-          objective: t.objective,
-          input_paths: t.inputPaths,
-          output_dir: t.outputDir,
-        }))
-      : undefined,
-    python: active ? python() : undefined,
+    expert_instructions: ['planning', 'reviewing'].includes(c.status) ? expert : undefined,
+    schedule: c.schedule,
+    ready: active ? ready(c).map(t => ({
+      task_id: t.id, ref: t.ref, skill: t.skill, objective: t.objective, input_paths: t.inputPaths,
+      heavy: t.heavy, execution_mode: t.delegate ? 'subagent' : 'host',
+    })) : undefined,
+    running: c.tasks.filter(t => t.status === 'running').map(t => ({
+      task_id: t.id, ref: t.ref, owner: t.lease.owner, agent_id: t.childId,
+      attempt: t.attempts, started_at: t.startedAt, expires_at: t.lease.expiresAt,
+    })),
+    python: interpreter,
     tasks: c.tasks.map((t) => ({
       id: t.id,
+      ref: t.ref,
+      round: t.round,
+      depends_on: t.dependsOn,
+      attempts: t.attempts,
+      max_attempts: t.maxAttempts,
+      timeout_seconds: t.timeoutMs / 1000,
+      history: t.history,
+      error: t.error,
       skill: t.skill,
       objective: t.objective,
+      focus: t.focus,
+      history_reference: t.reference,
       status: t.status,
       historical: t.historical,
+      execution: t.execution,
+      hypotheses: t.result?.hypotheses,
+      recommended_next_skills: t.result?.recommended_next_skills,
       findings: t.result?.findings,
       limitations: t.result?.limitations,
       output_files: t.result?.output_files,
     })),
     evidence: ev.list(),
+    ...reasoning(c),
     conflicts: ev.conflicts(),
     missing: missing.list(),
     questions: c.status === 'waiting_for_data' ? missing.top(3) : undefined,
     notices: c.notices,
     conclusion: c.conclusion,
     report_files: c.reports.at(-1),
+    case_files: c.caseFiles,
     round: c.rounds.length,
   }
 }
@@ -118,11 +136,6 @@ function seed(message) {
     cycle: 0,
   }
 }
-function settle(c) {
-  cancelBlocked(c.tasks)
-  c.status = ready(c).length ? 'analyzing' : 'reviewing'
-  check(c.status !== 'reviewing' || !c.tasks.some((t) => t.status === 'pending'), '依赖未满足，请重新规划')
-}
 function resolveMissing(missing, resolutions = []) {
   for (const r of resolutions) {
     const item = missing.list().find((x) => x.id === r.id)
@@ -138,6 +151,7 @@ function closeRound(c, outcome) {
 
 async function analyze(c, a, missing, skills) {
   check(a.message?.trim(), '需要用户原话')
+  check(a.cancel_running || !c.tasks.some(t => t.status === 'running'), '仍有运行中任务，明确终止本轮请传 cancel_running=true')
   const paths = [
     ...new Set([
       ...(a.replace_inputs ? [] : c.inputs.map((x) => x.path)),
@@ -150,6 +164,8 @@ async function analyze(c, a, missing, skills) {
     (old) => !c.data.items.some((x) => x.path === old.path && x.digest === old.digest),
   )
   if (changed.length || stale(c, skills).length) {
+    for (const h of c.hypothesisLedger || []) h.historical = true
+    c.causalChains = []
     c.notices.push('数据或分析版本有变化，旧证据仅作历史记录，请重新取证。')
     for (const e of c.evidence.items) {
       if (!e.historical) e.summary = '[历史证据] ' + e.summary
@@ -166,7 +182,8 @@ async function analyze(c, a, missing, skills) {
   }
   resolveMissing(missing, a.resolutions)
   for (const t of c.tasks)
-    if (t.status === 'pending') {
+    if (t.status === 'running') finish(t, 'cancelled')
+    else if (t.status === 'pending') {
       t.status = 'cancelled'
       t.endedAt = nowIso()
     }
@@ -175,12 +192,16 @@ async function analyze(c, a, missing, skills) {
     c.notices.push('输入清单已截断，请缩小分析范围，未扫描的文件可能影响判断。')
   c.inputs = c.data.items.map(({ path, digest, kind }) => ({ path, digest, kind }))
   c.turns.push({ text: a.message, at: nowIso() })
+  propose(c, a.hypotheses)
   c.userFacts.push(c.turns.at(-1))
   c.status = 'planning'
+  delete c.schedule
   c.concludedAt = null
   c.cycle = 0
   c.stalled = 0
   c.conclusion = null
+  delete c.caseFiles
+  delete c.caseNotes
 }
 
 async function plan(c, a, skills) {
@@ -190,31 +211,16 @@ async function plan(c, a, skills) {
     c,
     c.inputs.map((x) => x.path),
   )
-  const seen = new Set(),
-    names = new Set(a.tasks.map((t) => t.skill))
-  const selected = []
-  for (const t of a.tasks) {
-    check(t.objective?.trim() && t.reason?.trim(), '请提供每项任务的目标和选择理由')
-    check(!seen.has(t.skill) && (skills.has(t.skill) || t.skill === 'generic'), '未知或重复的 Skill ' + t.skill)
-    seen.add(t.skill)
-    if (t.skill === 'generic') {
-      check(names.size === 1, '通用任务需单独调度')
-      continue
-    }
-    for (const dep of t.depends_on || [])
-      check(names.has(dep) && dep !== t.skill, '依赖必须是本轮其他专业 Skill')
-    for (const p of t.input_paths || [])
-      check(
-        c.inputs.some((x) => x.path === p),
-        '请选择已登记的输入路径',
-      )
-    selected.push({ ...t, name: t.skill, agent_name: t.skill })
-  }
+  c.schedule = scheduleOptions(a)
+  propose(c, a.hypotheses)
+  const selected = prepareSpecs(a.tasks, c.inputs, skills)
+  const generic = selected[0]?.name === 'generic'
   const route = normalizeRoute({
-    selected_skills: selected,
+    selected_skills: generic ? [] : selected,
     intent: a.intent || a.tasks[0]?.objective || c.problem,
-    next_action: names.has('generic') ? 'generic_analysis' : 'dispatch',
+    next_action: generic ? 'generic_analysis' : 'dispatch',
   })
+  if (generic) route.genericInputs = selected[0].input_paths
   const n = c.rounds.length + 1
   const built = buildTasks({
     route,
@@ -224,23 +230,25 @@ async function plan(c, a, skills) {
     caseInputs: c.inputs,
     round: n,
     config: { version, maxSkillsPerRound: 7, taskTimeoutMs: 0 },
+    freshRefs: selected.filter(s => s.hypothesis_id !== undefined || s.recheck !== undefined ||
+      s.history_case_id !== undefined).map(s => generic ? undefined : s.ref),
     rerunTaskIds: a.rerun || c.data.items.some((x) => x.truncated) ? c.tasks.map((t) => t.id) : [],
   })
   check(!built.notes.length, built.notes.join('；'))
   for (const t of built.tasks) {
-    t.outputDir = location(c.id, 'tasks', t.id + '-' + randomUUID().slice(0, 8))
+    const spec = generic ? selected[0] : selected.find(s => s.ref === t.ref)
+    t.ref = spec.ref
+    t.timeoutMs = (spec.timeout_seconds ?? 1800) * 1000
+    t.maxAttempts = 1 + (spec.max_retries ?? 1)
     t.skillDigest = skills.get(t.skill)?.digest
     t.engineVersion = version
-    fs.mkdirSync(t.outputDir, { recursive: true })
-    // A reused dependency still has a concrete ID in the preceding rounds.
-    for (const dep of selected.find((s) => s.name === t.skill)?.depends_on || []) {
-      const reused = built.reused.find((r) => r.skill === dep)
-      if (reused && !t.dependsOn.includes(reused.id)) t.dependsOn.push(reused.id)
-    }
+    t.delegate = needsChild(t, c.data, !!spec.delegate)
+    focusTask(c, t, spec)
   }
   c.tasks.push(...built.tasks)
   c.rounds.push({
     n,
+    schedule: c.schedule,
     route,
     startedAt: nowIso(),
     reused: built.reused,
@@ -253,8 +261,7 @@ async function plan(c, a, skills) {
 }
 
 async function submit(c, a, skills, ev, missing) {
-  const task = ready(c).find((t) => t.id === a.task_id)
-  check(c.status === 'analyzing' && task, '任务未就绪或已经提交')
+  const task = ownedTask(c, a)
   check(
     task.engineVersion === version && (!task.skill || skills.get(task.skill)?.digest === task.skillDigest),
     '版本已变化，请用 insight_analyze 重新规划',
@@ -262,21 +269,33 @@ async function submit(c, a, skills, ev, missing) {
   await unchanged(c, task.inputPaths)
   check(['completed', 'partial', 'failed', 'waiting_for_data'].includes(a.status), '任务状态无效')
   check(a.findings?.length || a.limitations?.length || a.missing_data?.length, '请提交发现、缺失项或限制')
-  const r = normalizeSubagentResult(a, { task })
+  checkExecution(c, task, a)
+  const r = normalizeSubagentResult(a, { task, childId: task.childId })
+  propose(c, r.hypotheses, task.id)
   for (const m of r.missing_data) missing.request({ ...m, requestedBy: [task.id] })
   for (const [i, e] of r.evidence.entries()) {
     e.source.taskId = task.id
     e.source.skill = task.skill
-    const checked = verify(e, task)
+    if (task.childId) e.source.agentId = task.childId
+    const checked = r.status === 'failed' && ['file', 'tool'].includes(e.origin)
+      ? { ...e, origin: 'agent_inference', confidence: 'low', summary: e.summary + '（任务失败，需独立复核）' }
+      : verify(e, task)
+    linkEvidence(c, checked, task)
     r.evidence[i] = checked
     const added = ev.add(checked)
+    check(!added.entry.supports.some(id => added.entry.refutes.includes(id)), '重复证据不能反向标注')
     if (e.origin !== checked.origin) c.notices.push(added.id + ' ' + checked.summary)
   }
-  Object.assign(task, { status: r.status, result: r, endedAt: nowIso(), attempts: 1 })
+  refresh(c)
+  ownedTask(c, a)
+  finish(task, r.status)
+  r.duration_ms = task.durationMs
+  task.result = r
   settle(c)
 }
 
 function publish(c) {
+  const knowledge = buildCase(c, c.caseNotes, c.revision + 1)
   const n = c.reports.length + 1
   const dir = location(c.id, 'reports', 'v' + n + '-' + randomUUID().slice(0, 8))
   const model = buildReportModel({
@@ -299,6 +318,7 @@ function publish(c) {
     fs.writeFileSync(files[ext], text, 'utf8')
   }
   c.reports.push(files)
+  c.caseFiles = writeCase(dir, knowledge)
 }
 
 async function review(c, a, ev, missing) {
@@ -320,6 +340,7 @@ async function review(c, a, ev, missing) {
   for (const item of k.confirmed) item.confidence = 'confirmed'
   for (const item of k.likely) item.confidence = 'likely'
   lintConclusions(k, available)
+  adjudicate(c, a, k.rootCauses)
   for (const group of ['confirmed', 'likely', 'excluded']) {
     const rows = k[group]
     k[group] = []
@@ -340,7 +361,8 @@ async function review(c, a, ev, missing) {
     )
     check(
       !k.contradictions.some((x) => x.resolution !== 'resolved') &&
-        (!ev.conflicts().length || a.conflict_resolution?.trim()),
+        (ev.conflicts().every(x => c.hypothesisLedger?.some(h => !h.historical && h.id === x.hypothesis && h.decision)) ||
+          a.conflict_resolution?.trim()),
       '请先复核分歧，补充 conflict_resolution 或暂停',
     )
     check(!missing.pending().some((m) => m.priority === 'P0'), '仍有关键缺失项，请先处理')
@@ -348,6 +370,7 @@ async function review(c, a, ev, missing) {
   if (a.conflict_resolution) k.recommendations.push('分歧复核依据：' + a.conflict_resolution)
   if (k.lintIssues.length) k.summary = '注意：部分判断缺乏依据，已下调等级，以分级结论为准。' + k.summary
   c.conclusion = k
+  c.caseNotes = a.case_notes
   c.stalled = ev.list().length === c.rounds.at(-1).initialEvidence ? c.stalled + 1 : 0
   c.status = { ask_user: 'waiting_for_data', dispatch: 'planning', pause: 'paused', conclude: 'concluded' }[
     a.action
@@ -416,7 +439,16 @@ export async function execute(op, args = {}) {
     if (op === 'list') return { cases: db.list() }
     check(op === 'analyze' || a.case_id, '需要 case_id')
     if (!a.case_id) check(a.message?.trim(), '需要用户原话')
-    const c = a.case_id ? db.get(a.case_id) : seed(a.message)
+    let c = a.case_id ? db.get(a.case_id) : seed(a.message)
+    // Persist expiry even when an old lease holder tries to submit a stale result.
+    if (expire(c)) {
+      try { db.save(c, c.revision) }
+      catch (err) {
+        if (err.code !== 'REVISION_CONFLICT') throw err
+        c = db.get(a.case_id)
+      }
+    }
+    let claimed
     const ev = new EvidenceManager(null, c.id),
       missing = new MissingDataManager(null, c.id)
     ev.data = c.evidence
@@ -424,14 +456,36 @@ export async function execute(op, args = {}) {
     if (op !== 'status') {
       if (a.case_id) check(c.revision === a.revision, '请先调用 insight_status 获取最新 revision')
       if (op !== 'analyze') check(!stale(c, skills).length, '分析版本已变化，请用 insight_analyze 重新规划')
-      if (op === 'analyze') await analyze(c, a, missing, skills)
+      if (op === 'analyze') {
+        await analyze(c, a, missing, skills)
+        c.historyMatches = a.use_history ? matchHistory(c, db.history(c.id)) : []
+      }
       else if (op === 'plan') await plan(c, a, skills)
+      else if (op === 'claim') {
+        claimed = ready(c).find(t => t.id === a.task_id)
+        check(c.status === 'analyzing' && claimed, '任务不可领取，请刷新 insight_status')
+        await unchanged(c, claimed.inputPaths)
+        claim(c, claimed, a.owner)
+      }
+      else if (op === 'heartbeat') heartbeat(c, a)
       else if (op === 'submit') await submit(c, a, skills, ev, missing)
       else if (op === 'review') await review(c, a, ev, missing)
       else throw Error('未知操作')
-      db.save(c, c.revision)
+      try { db.save(c, c.revision) }
+      catch (err) {
+        // A losing claimant has never seen this directory. Only remove it if empty.
+        if (claimed) {
+          try { fs.rmdirSync(claimed.outputDir) } catch {}
+        }
+        throw err
+      }
     }
-    return result(c, skills, ev, missing)
+    const response = result(c, skills, ev, missing)
+    if (claimed) response.claimed = {
+      task_id: claimed.id, lease_id: claimed.lease.id, expires_at: claimed.lease.expiresAt,
+      job: describeTask(claimed, response.python, skills),
+    }
+    return response
   } finally {
     db.close()
   }
